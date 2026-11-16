@@ -2359,6 +2359,10 @@ public class FloatWindowService extends Service implements ScriptRunner.ScriptEx
                 dialogFactory.showEditHttpRequestDialog(selected.id, operationObject);
                 return;
             }
+            if (type == 33) {
+                dialogFactory.showAgentDialog(selected.id, operationObject);
+                return;
+            }
             if (type == 24) {
                 dialogFactory.showEditAccessibilityNodeDialog(selected.id, operationObject);
                 return;
@@ -3288,7 +3292,8 @@ public class FloatWindowService extends Service implements ScriptRunner.ScriptEx
                 "网络节点",
                 null,
                 Arrays.asList(
-                        new AddOperationMenuAdapter.MenuItem("http_request", "HTTP 请求", "发起 HTTP 请求，响应体存入变量", "网", R.color.op_http_request, true)
+                        new AddOperationMenuAdapter.MenuItem("http_request", "HTTP 请求", "发起 HTTP 请求，响应体存入变量", "网", R.color.op_http_request, true),
+                        new AddOperationMenuAdapter.MenuItem("agent", "Agent 智能操作", "模型规划手机操作，逐步确认并输出结果", "AI", R.color.op_http_request, true)
                 )));
 
         sections.add(new AddOperationMenuAdapter.MenuSection(
@@ -3386,6 +3391,9 @@ public class FloatWindowService extends Service implements ScriptRunner.ScriptEx
                 return;
             case "http_request":
                 dialogFactory.showAddHttpRequestDialog();
+                return;
+            case "agent":
+                dialogFactory.showAgentDialog(null, null);
                 return;
             case "a11y_node":
             case "accessibility_node":
@@ -6289,6 +6297,40 @@ public class FloatWindowService extends Service implements ScriptRunner.ScriptEx
         }
         return TextUtils.isEmpty(selectedScriptSessionId)
                 && TextUtils.equals(sessionId, ScriptRunner.getActiveSessionId());
+    }
+
+    @Override
+    public void onAgentStep(String sessionId, String parentOperationId,
+                            com.auto.master.agent.AgentEngine.StepEvent event,
+                            @Nullable CountDownLatch readySignal) {
+        boolean awaitingFrame = false;
+        try {
+            if (!isSelectedScriptSession(sessionId) || focusRunMode
+                    || !ScriptRunner.isScriptRunning(sessionId)
+                    || !TextUtils.equals(currentRunningOperationId, parentOperationId)) return;
+            stepDelayOverlayManager.showAgentStep(event);
+            updateNotification("Agent · " + event.label + " · " + event.stateLabel());
+            if ("running".equals(event.state) && "wait".equals(event.tool)) {
+                awaitingFrame = true;
+                stepDelayOverlayManager.startTemporaryDelay(event.id, event.durationMs, () -> {
+                    if (readySignal != null) readySignal.countDown();
+                });
+                stepDelayOverlayManager.setPaused(isPaused);
+            } else if (event.terminal()) {
+                stepDelayOverlayManager.stopDelayIfMatch(event.id);
+            }
+        } finally {
+            if (!awaitingFrame && readySignal != null) readySignal.countDown();
+        }
+    }
+
+    @Override
+    public void onAgentFinished(String sessionId, String parentOperationId) {
+        if (!isSelectedScriptSession(sessionId) || focusRunMode
+                || !TextUtils.equals(currentRunningOperationId, parentOperationId)) return;
+        stopDelayProgress();
+        // Return to the parent indicator while ScriptRunner performs routing/finishing.
+        showStepOverlay(currentRunningOperationName, "Agent", currentOperationIndex, totalOperationCount);
     }
 
     @Override

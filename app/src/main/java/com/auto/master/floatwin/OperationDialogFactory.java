@@ -7911,6 +7911,41 @@ public class OperationDialogFactory {
 
     // ==================== HTTP 请求操作 ====================
 
+    public void showAgentDialog(String operationId, JSONObject existing) {
+        AgentNodeDialog dialog = new AgentNodeDialog(host, dialogHelpers);
+        dialog.show(existing, (input, name) -> {
+            if (host.getCurrentTaskDir() == null || !host.getCurrentTaskDir().isDirectory()) return false;
+            JSONObject operation = existing == null ? new JSONObject() : new JSONObject(existing.toString());
+            operation.put("id", operationId == null ? idGenerator.generateId() : operationId);
+            operation.put("name", name);
+            operation.put("type", 33);
+            operation.put("responseType", 1);
+            operation.put("inputMap", input);
+            new com.auto.master.agent.AgentProfileStore(host.getContext()).authorize(operation.getString("id"),
+                    input.optString("AGENT_PROMPT"), input.optString("AGENT_PACKAGES"),
+                    input.optString("AGENT_PROFILE"), input.optBoolean("AGENT_VISION"), input.optBoolean("AGENT_FULL_ACCESS"));
+            java.util.Map<String, Object> agentDefinition = new com.google.gson.Gson().fromJson(input.toString(),
+                    new com.google.gson.reflect.TypeToken<java.util.Map<String, Object>>() {}.getType());
+            new com.auto.master.agent.AgentProfileStore(host.getContext()).authorizeContinuous(operation.getString("id"),
+                    com.auto.master.agent.AgentContinuousStore.definition(agentDefinition));
+            if (operationId != null) {
+                if (operationUpdater != null && operationUpdater.saveOperationJson(operationId, operation.toString(2))) {
+                    dialog.close();
+                    if (updateListener != null) updateListener.onOperationUpdated();
+                    return true;
+                }
+                return false;
+            } else {
+                JSONArray operations = crudHelper.readOperationsArray();
+                operations.put(operation);
+                return crudHelper.writeOperationsArray(operations, "已添加 Agent 节点", () -> {
+                    dialog.close();
+                    if (addListener != null) addListener.onOperationAdded();
+                });
+            }
+        }, operationPickerLauncher);
+    }
+
     public void showAddHttpRequestDialog() {
         View dialogView = LayoutInflater.from(host.getContext()).inflate(R.layout.dialog_add_http_request, null);
         WindowManager.LayoutParams dialogLp = dialogHelpers.buildDialogLayoutParams(360, true);

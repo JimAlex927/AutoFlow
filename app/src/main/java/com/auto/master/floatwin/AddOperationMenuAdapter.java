@@ -250,6 +250,7 @@ final class AddOperationMenuAdapter extends RecyclerView.Adapter<AddOperationMen
                 case "log_output":
                     return R.drawable.ic_float_menu_log;
                 case "http_request":
+                case "agent":
                     return R.drawable.ic_add_operation_network;
                 case "play_audio":
                     return R.drawable.ic_add_operation_audio;

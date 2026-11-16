@@ -6,6 +6,7 @@ import static android.view.View.VISIBLE;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.animation.TimeAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -42,6 +43,15 @@ public class AutoAccessibilityService extends AccessibilityService {
 
     private static final String TAG = "AutoAccService";
     private static volatile AutoAccessibilityService sInstance;
+    private final java.util.concurrent.atomic.AtomicLong agentInputRevision = new java.util.concurrent.atomic.AtomicLong();
+
+    public long getAgentInputRevision() { return agentInputRevision.get(); }
+    public void advanceAgentInputRevision() { agentInputRevision.incrementAndGet(); }
+
+    @androidx.annotation.RequiresApi(33)
+    @Override public android.accessibilityservice.InputMethod onCreateInputMethod() {
+        return com.auto.master.agent.AgentFocusedTextInput.createInputMethod(this);
+    }
 
     private static int runtimeGestureColorWithFallbackAlpha(int fallbackAlpha) {
         int color = RuntimeDisplayConfig.GESTURE_STROKE_COLOR;
@@ -60,9 +70,10 @@ public class AutoAccessibilityService extends AccessibilityService {
     private static class GestureTrailOverlay extends View {
         private final Paint paint = new Paint();
         private final Path drawPath = new Path();
-        private long startTime = 0;
         private boolean isAnimating = false;
-        private final Handler handler = new Handler(Looper.getMainLooper());
+        private final TimeAnimator frameAnimator = new TimeAnimator();
+        private final Consumer<GestureTrailOverlay> finishedCallback;
+        private long elapsedMs = 0L;
 
         // 压缩时间线：每个 stroke 独立的动画区间，抹掉 stroke 间的空闲间隔
         private static class Segment {
@@ -76,8 +87,11 @@ public class AutoAccessibilityService extends AccessibilityService {
         private final List<Segment> segments = new ArrayList<>();
         private final long compressedDuration;
 
-        public GestureTrailOverlay(Context context, GestureOverlayView.GestureNode node) {
+        public GestureTrailOverlay(Context context,
+                                   GestureOverlayView.GestureNode node,
+                                   Consumer<GestureTrailOverlay> finishedCallback) {
             super(context);
+            this.finishedCallback = finishedCallback;
             setBackgroundColor(Color.TRANSPARENT);
             setLayerType(LAYER_TYPE_HARDWARE, null);
 
@@ -102,34 +116,37 @@ public class AutoAccessibilityService extends AccessibilityService {
                 }
             }
             compressedDuration = lastEnd; // 只到最后一步结束，不含末尾 idle
+            frameAnimator.setTimeListener((animation, totalTime, deltaTime) -> {
+                if (!isAnimating) {
+                    return;
+                }
+                elapsedMs = totalTime;
+                if (elapsedMs >= compressedDuration) {
+                    isAnimating = false;
+                    animation.cancel();
+                    invalidate();
+                    if (finishedCallback != null) {
+                        finishedCallback.accept(this);
+                    }
+                    return;
+                }
+                invalidate();
+            });
         }
 
         public void startAnimation() {
             if (isAnimating) return;
+            stopAnimation();
             isAnimating = true;
-            startTime = System.currentTimeMillis();
+            elapsedMs = 0L;
             invalidate();
-            handler.post(this::tick);
+            frameAnimator.start();
         }
 
-        private void tick() {
-            if (!isAnimating) return;
-            invalidate();
-            long elapsed = System.currentTimeMillis() - startTime;
-            if (elapsed < compressedDuration) {
-                handler.postDelayed(this::tick, 16);
-            } else {
-                handler.postDelayed(() -> {
-                    isAnimating = false;
-                    Context ctx = getContext();
-                    if (ctx instanceof AutoAccessibilityService) {
-                        WindowManager wm = (WindowManager) ((AutoAccessibilityService) ctx)
-                                .getSystemService(WINDOW_SERVICE);
-                        if (wm != null) {
-                            try { wm.removeView(this); } catch (Exception ignored) {}
-                        }
-                    }
-                }, 500);
+        public void stopAnimation() {
+            isAnimating = false;
+            if (frameAnimator.isStarted()) {
+                frameAnimator.cancel();
             }
         }
 
@@ -138,7 +155,7 @@ public class AutoAccessibilityService extends AccessibilityService {
             super.onDraw(canvas);
             if (!isAnimating || segments.isEmpty()) return;
             paint.setColor(runtimeGestureColorWithFallbackAlpha(0xCC));
-            long elapsed = System.currentTimeMillis() - startTime;
+            long elapsed = elapsedMs;
 
             for (Segment seg : segments) {
                 if (elapsed < seg.animStart) continue; // 这步还没到
@@ -156,6 +173,12 @@ public class AutoAccessibilityService extends AccessibilityService {
                 }
                 canvas.drawPath(drawPath, paint);
             }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            stopAnimation();
+            super.onDetachedFromWindow();
         }
     }
 
@@ -180,6 +203,7 @@ public class AutoAccessibilityService extends AccessibilityService {
 
             // 如果已有，先移除旧的（避免叠加）
             if (gestureTrailOverlay != null) {
+                gestureTrailOverlay.stopAnimation();
                 try {
                     wm.removeView(gestureTrailOverlay);
                 } catch (Exception ignored) {}
@@ -187,7 +211,7 @@ public class AutoAccessibilityService extends AccessibilityService {
             }
 
             // 创建新的轨迹 overlay
-            gestureTrailOverlay = new GestureTrailOverlay(this, node);
+            gestureTrailOverlay = new GestureTrailOverlay(this, node, this::removeGestureTrailOverlay);
 
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
@@ -212,8 +236,27 @@ public class AutoAccessibilityService extends AccessibilityService {
                 gestureTrailOverlay.startAnimation();
             } catch (Exception e) {
                 Log.e(TAG, "添加轨迹 overlay 失败", e);
+                gestureTrailOverlay.stopAnimation();
+                gestureTrailOverlay = null;
             }
         });
+    }
+
+    private void removeGestureTrailOverlay(GestureTrailOverlay overlay) {
+        if (overlay == null) {
+            return;
+        }
+        overlay.stopAnimation();
+        WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (wm != null && overlay.getParent() != null) {
+            try {
+                wm.removeView(overlay);
+            } catch (Exception ignored) {
+            }
+        }
+        if (gestureTrailOverlay == overlay) {
+            gestureTrailOverlay = null;
+        }
     }
 
     /**
@@ -814,6 +857,13 @@ public class AutoAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         sInstance = this;
+        if (Build.VERSION.SDK_INT >= 33) {
+            android.accessibilityservice.AccessibilityServiceInfo info = getServiceInfo();
+            if (info != null) {
+                info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR;
+                setServiceInfo(info);
+            }
+        }
         Log.d(TAG, "Service connected");
     }
 
@@ -821,6 +871,9 @@ public class AutoAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         super.onDestroy();
         mainHandler.removeCallbacks(hideRectFeedbackRunnable);
+        if (gestureTrailOverlay != null) {
+            removeGestureTrailOverlay(gestureTrailOverlay);
+        }
         if (rectFeedbackView != null) {
             try {
                 WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);

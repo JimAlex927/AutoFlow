@@ -27,6 +27,7 @@ public class ScriptExecuteContext {
 
     // 暂停标志
     public volatile boolean paused = false;
+    public final java.util.concurrent.atomic.AtomicLong pauseRevision = new java.util.concurrent.atomic.AtomicLong();
 
     // 停止标志（强制停止）
     public volatile boolean stopped = false;
@@ -46,6 +47,7 @@ public class ScriptExecuteContext {
      * 暂停脚本执行
      */
     public void pause() {
+        pauseRevision.incrementAndGet();
         paused = true;
     }
 

@@ -40,6 +40,11 @@ public final class RuntimeOperationLogFormatter {
         if (operation == null || ctx == null || ctx.runtimeLogSink == null) {
             return;
         }
+        if (operation.getType() != null && operation.getType() == 33) {
+            ctx.runtimeLogSink.log(com.auto.master.agent.AgentTaskOutcome.doneLine(safe(operation.getId()),
+                    valueText(ctx.currentResponse, "agent_status"), success, costMs));
+            return;
+        }
         ctx.runtimeLogSink.log("[done] " + safe(operation.getId()) + " | success=" + success
                 + (costMs >= 0 ? (" | " + costMs + "ms") : ""));
     }
@@ -55,6 +60,11 @@ public final class RuntimeOperationLogFormatter {
         String status = handlerOk ? (matched ? "成功" : "未命中") : "失败";
 
         switch (type == null ? -1 : type.getCode()) {
+            case 33:
+                return "Agent: " + valueText(response, "agent_status")
+                        + " | " + com.auto.master.agent.AgentTaskOutcome.label(valueText(response, "agent_status"))
+                        + " steps=" + valueText(response, "agent_steps")
+                        + appendIfPresent(" reason_code=", valueText(response, "agent_reason_code"));
             case 1:
                 return "点击: " + status + " target=" + inputText(input, MetaOperation.CLICK_TARGET)
                         + appendIfPresent(" mode=", inputText(input, MetaOperation.CLICK_EXECUTION_MODE))

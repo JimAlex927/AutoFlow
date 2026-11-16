@@ -286,7 +286,7 @@ public class SelectionOverlayView extends FrameLayout {
             frameScheduled = false;
 
             if (mode == Mode.NONE) {
-                postInvalidateOnAnimation();
+                invalidate();
                 return;
             }
 
@@ -315,7 +315,8 @@ public class SelectionOverlayView extends FrameLayout {
             // MOVE 时做轻量 clamp，确保不飞出屏幕
             clampToBounds(selection);
 
-            postInvalidateOnAnimation();
+            // 已经处在系统 animation frame 回调内，直接标记本帧绘制，避免再延后一帧。
+            invalidate();
         }
 
         @Override
@@ -325,11 +326,6 @@ public class SelectionOverlayView extends FrameLayout {
             screenHeight = h;
         }
         public OverlayCanvasView(Context context) { super(context); }
-
-        // 记录最后一次有效重绘的时间
-        private long lastInvalidateTime = 0;
-        private static final long MIN_INVALIDATE_INTERVAL_MS = 33;  // ≈30fps，横屏最稳
-        // 如果想更丝滑可改 16（60fps），但容易掉帧；卡就改 50（20fps）
 
         @Override
         protected void onDraw(Canvas canvas) {

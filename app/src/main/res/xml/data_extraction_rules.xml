@@ -5,11 +5,17 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="sharedpref" path="agent_profiles_v1.xml" />
+        <exclude domain="sharedpref" path="agent_continuous_v1.xml" />
         <!-- TODO: Use <include> and <exclude> to control what is backed up.
         <include .../>
         <exclude .../>
         -->
     </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="agent_profiles_v1.xml" />
+        <exclude domain="sharedpref" path="agent_continuous_v1.xml" />
+    </device-transfer>
     <!--
     <device-transfer>
         <include .../>

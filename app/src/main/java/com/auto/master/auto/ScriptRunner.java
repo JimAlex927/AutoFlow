@@ -110,6 +110,15 @@ public final class ScriptRunner {
             onOperationStart(operationId, operationName);
         }
 
+        /** Agent steps are ephemeral: do not advance the persisted node list or node statistics. */
+        default void onAgentStep(String sessionId, String parentOperationId,
+                                 com.auto.master.agent.AgentEngine.StepEvent event,
+                                 CountDownLatch readySignal) {
+            if (readySignal != null) readySignal.countDown();
+        }
+
+        default void onAgentFinished(String sessionId, String parentOperationId) {}
+
         default void onNodePreDelayStart(String operationId, long durationMs) {
         }
 
@@ -222,6 +231,11 @@ public final class ScriptRunner {
     public static String getCurrentSessionId() {
         ScriptSession session = CURRENT_SESSION.get();
         return session == null ? SESSION_MANAGER.getActiveSessionId() : session.getSessionId();
+    }
+
+    public static ScriptExecuteContext getCurrentExecuteContext() {
+        ScriptSession session = CURRENT_SESSION.get();
+        return session == null ? null : session.getExecuteContext();
     }
 
     /**
@@ -782,7 +796,16 @@ public final class ScriptRunner {
                                     }
                                 }
 
-                                boolean ok = operationHandler.handle(operation, scriptExecuteContext.sharedContext);
+                                java.util.concurrent.locks.Lock deviceLease =
+                                        com.auto.master.agent.DeviceInteractionGate.forOperation(type != null && type == 33);
+                                boolean ok;
+                                deviceLease.lockInterruptibly();
+                                try {
+                                    if (!waitIfCurrentSessionPaused()) throw new InterruptedException();
+                                    ok = operationHandler.handle(operation, scriptExecuteContext.sharedContext);
+                                } finally {
+                                    deviceLease.unlock();
+                                }
                                 RuntimeOperationLogFormatter.logOperationDetail(operation, scriptExecuteContext.sharedContext, ok);
                                 RuntimeOperationLogFormatter.logOperationComplete(
                                         operation,

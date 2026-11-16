@@ -61,7 +61,7 @@ public class StepAndDelayOverlayManager {
 
     /** 显示/更新步骤指示器。可从任意线程调用（内部切换到主线程）。 */
     public void showStep(String operationName, String typeLabel, int stepIndex, int total) {
-        uiHandler.post(() -> {
+        runOnUi(() -> {
             WindowManager wm = host.getWindowManager();
             if (stepOverlayView == null) {
                 stepOverlayView = LayoutInflater.from(host.getContext())
@@ -92,6 +92,22 @@ public class StepAndDelayOverlayManager {
                     + (typeLabel != null ? "  [" + typeLabel + "]" : ""));
             if (typeBar != null) typeBar.setBackgroundColor(getTypeColor(typeLabel));
         });
+    }
+
+    /** Reuse the existing indicator without pretending the temporary step is a saved node. */
+    public void showAgentStep(com.auto.master.agent.AgentEngine.StepEvent event) {
+        runOnUi(() -> {
+            showStep("Agent · 临时" + event.label, event.label, event.index, event.total);
+            if (stepOverlayView == null) return;
+            TextView info = stepOverlayView.findViewById(R.id.tv_step_info);
+            if (info != null) info.setText("Agent " + event.index + " / " + event.total + " · "
+                    + event.stateLabel() + (event.durationMs > 0 ? " · " + event.durationMs + "ms" : ""));
+        });
+    }
+
+    private void runOnUi(Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action.run();
+        else uiHandler.post(action);
     }
 
     /** 隐藏步骤指示器。可从任意线程调用。 */
@@ -154,6 +170,19 @@ public class StepAndDelayOverlayManager {
     }
 
     // ── Delay progress overlay ─────────────────────────────────────────────
+
+    /** Agent wait uses the same native animator and pause clock as a normal delay node. */
+    public void startTemporaryDelay(String stepId, long durationMs, @Nullable Runnable ready) {
+        stopDelay();
+        if (durationMs <= 0L) {
+            if (ready != null) ready.run();
+            return;
+        }
+        activeDelayOperationId = stepId;
+        activeDelayDurationMs = durationMs;
+        startDelayClock();
+        renderDelayProgress(true, 0L, durationMs, ready);
+    }
 
     /** 如果 opItem 是带倒计时的延迟操作，则启动延迟进度显示。 */
     public void maybeStartDelay(@Nullable OperationItem opItem) {

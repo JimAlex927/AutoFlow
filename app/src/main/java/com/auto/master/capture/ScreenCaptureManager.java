@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Surface;
@@ -114,6 +115,11 @@ public class ScreenCaptureManager {
     private long lastFrameHealthCheckMs = 0L;
     private int pendingBorderHealthChecks = BORDER_HEALTH_CHECK_WARMUP_PASSES;
     private volatile boolean resetScheduled = false;
+    private long lastAgentRecoveryMs = 0L;
+    private long lastAgentRefreshMs = 0L;
+    private boolean agentRefreshScheduled;
+    private volatile String lastFrameIssue = "none";
+    private String lastRejectedFrameIssue = "none";
 
     // 空闲自动暂停 VirtualDisplay：无人 poll 超过此时长则暂停，下次 poll 自动恢复。
     // 注意：不能设太小——VD 恢复是异步重建，期间 acquireLatestImage() 持续返回 null，
@@ -418,9 +424,8 @@ public class ScreenCaptureManager {
         try {
             image = imageReader.acquireLatestImage();
             if (image == null) {
-                if (!isInResumeGraceWindow(now)) {
-                    recordFrameFailure("acquireLatestImage_null");
-                }
+                // No new producer buffer is not proof that the capture session is broken.
+                lastFrameIssue = "no_new_frame";
                 return false;
             }
 
@@ -449,6 +454,8 @@ public class ScreenCaptureManager {
             }
 
             consecutiveFrameFailures = 0;
+            lastFrameIssue = "none";
+            lastRejectedFrameIssue = "none";
             lastSuccessfulFrameMs = now;
             if (pendingBorderHealthChecks > 0) {
                 pendingBorderHealthChecks--;
@@ -486,6 +493,44 @@ public class ScreenCaptureManager {
             return clone ? prototype.clone() : prototype;
         }
 
+    }
+
+    /** Agent never accepts an old fallback. Ask the existing producer for a new buffer on static screens. */
+    public Mat getLatestAgentMat() {
+        synchronized (frameLock) {
+            Mat result = getLatestMat(true);
+            if (result == null && "no_new_frame".equals(lastFrameIssue) && lastSuccessfulFrameMs > 0L) {
+                requestAgentSurfaceRefreshLocked();
+            }
+            return result;
+        }
+    }
+
+    private void requestAgentSurfaceRefreshLocked() {
+        long now = SystemClock.uptimeMillis();
+        if (!isRunning.get() || virtualDisplay == null || imageReader == null || captureHandler == null
+                || agentRefreshScheduled || resetScheduled || !ScreenCapture.hasProjectionPermission()
+                || lastAgentRefreshMs > 0 && now - lastAgentRefreshMs < 1000) return;
+        lastAgentRefreshMs = now;
+        agentRefreshScheduled = true;
+        boolean posted = captureHandler.post(() -> {
+            synchronized (frameLock) {
+                try {
+                    if (!isRunning.get() || virtualDisplay == null || imageReader == null) return;
+                    Surface surface = imageReader.getSurface();
+                    if (surface == null || !surface.isValid()) return;
+                    // Reattach the SAME Surface/VirtualDisplay, no token reuse or ImageReader allocation.
+                    lastSuccessfulFrameMs = 0L;
+                    virtualDisplay.setSurface(null);
+                    virtualDisplay.setSurface(surface);
+                    lastResumeAttemptMs = System.currentTimeMillis();
+                } catch (RuntimeException e) {
+                    lastFrameIssue = "agent_surface_refresh_failed";
+                    Log.w(TAG, "Agent surface refresh failed", e);
+                } finally { agentRefreshScheduled = false; }
+            }
+        });
+        if (!posted) agentRefreshScheduled = false;
     }
 
     /**
@@ -581,9 +626,7 @@ public class ScreenCaptureManager {
         try {
             image = imageReader.acquireLatestImage();
             if (image == null) {
-                if (!isInResumeGraceWindow(now)) {
-                    recordFrameFailure("acquireLatestImage_null_roi");
-                }
+                lastFrameIssue = "no_new_frame_roi";
                 return false;
             }
             if (image.getWidth() != captureWidth || image.getHeight() != captureHeight) {
@@ -603,6 +646,8 @@ public class ScreenCaptureManager {
 
             lastRoiRect.set(roi);
             consecutiveFrameFailures = 0;
+            lastFrameIssue = "none";
+            lastRejectedFrameIssue = "none";
             lastSuccessfulFrameMs = now;
             frameSeq.incrementAndGet();
             return true;
@@ -716,6 +761,10 @@ public class ScreenCaptureManager {
 
     // ===== VirtualDisplay 管理 =====
     private void resetVirtualDisplay() {
+        synchronized (frameLock) { resetVirtualDisplayLocked(); }
+    }
+
+    private void resetVirtualDisplayLocked() {
         if (mediaProjection == null) return;
 
         updateScreenMetrics(appContext);
@@ -723,14 +772,16 @@ public class ScreenCaptureManager {
         displayPaused = false;
         lastResumeAttemptMs = 0L;
         consecutiveFrameFailures = 0;
+        lastSuccessfulFrameMs = 0L; // The previous reader's Mat is not a frame from this capture generation.
         lastFrameHealthCheckMs = 0L;
         pendingBorderHealthChecks = BORDER_HEALTH_CHECK_WARMUP_PASSES;
 
         Log.i(TAG, "resetVirtualDisplay rot=" + rotationToString(lastRotation)
                 + " size=" + screenWidth + "x" + screenHeight);
 
+        ImageReader newReader = null;
         try {
-            ImageReader newReader = ImageReader.newInstance(
+            newReader = ImageReader.newInstance(
                     captureWidth, captureHeight,
                     PixelFormat.RGBA_8888,
                     IMAGE_READER_MAX_IMAGES
@@ -738,7 +789,6 @@ public class ScreenCaptureManager {
 
             if (virtualDisplay == null) {
                 if (virtualDisplayCreatedForProjection) {
-                    newReader.close();
                     throw new IllegalStateException("MediaProjection session already created a VirtualDisplay; re-authorization required");
                 }
                 virtualDisplay = mediaProjection.createVirtualDisplay(
@@ -763,6 +813,9 @@ public class ScreenCaptureManager {
 
             Log.i(TAG, "VirtualDisplay reset ok");
         } catch (Throwable t) {
+            if (newReader != null && newReader != imageReader) {
+                try { newReader.close(); } catch (RuntimeException ignored) {}
+            }
             Log.e(TAG, "resetVirtualDisplay failed", t);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ScreenCapture.clearProjectionPermission();
@@ -772,8 +825,12 @@ public class ScreenCaptureManager {
     }
 
     private void recordFrameFailure(String reason) {
+        lastFrameIssue = reason;
+        lastRejectedFrameIssue = reason;
         pendingBorderHealthChecks = BORDER_HEALTH_CHECK_WARMUP_PASSES;
-        int failureCount = ++consecutiveFrameFailures;
+        int failureCount = consecutiveFrameFailures = Math.min(MAX_CONSECUTIVE_FRAME_ERRORS, consecutiveFrameFailures + 1);
+        // Rebinding cannot make a protected/blank image readable; don't reset the reader every second.
+        if (reason.startsWith("black_or_empty") || "has transparent border".equals(reason)) return;
         if (failureCount >= MAX_CONSECUTIVE_FRAME_ERRORS) {
             consecutiveFrameFailures = 0;
             scheduleVirtualDisplayReset(reason + "_x" + MAX_CONSECUTIVE_FRAME_ERRORS);
@@ -815,6 +872,10 @@ public class ScreenCaptureManager {
     }
 
     public void cleanup() {
+        synchronized (frameLock) { cleanupLocked(); }
+    }
+
+    private void cleanupLocked() {
         isRunning.set(false);
         displayPaused = false;
         keepAliveDuringScript = false;
@@ -823,6 +884,11 @@ public class ScreenCaptureManager {
         virtualDisplayCreatedForProjection = false;
         consecutiveFrameFailures = 0;
         lastSuccessfulFrameMs = 0L;
+        lastAgentRecoveryMs = 0L;
+        lastAgentRefreshMs = 0L;
+        agentRefreshScheduled = false;
+        lastFrameIssue = "session_stopped";
+        lastRejectedFrameIssue = "none";
         pendingBorderHealthChecks = BORDER_HEALTH_CHECK_WARMUP_PASSES;
 
         // 停止空闲检查
@@ -915,30 +981,42 @@ public class ScreenCaptureManager {
         return lastResumeAttemptMs > 0L && (nowMs - lastResumeAttemptMs) < RESUME_GRACE_WINDOW_MS;
     }
 
-    // ===== 轻量黑帧检测：可关掉换极限性能 =====
+    /** Bounded Agent recovery reuses the authorized VirtualDisplay, never a second projection token. */
+    public boolean requestAgentFrameRecovery() {
+        synchronized (frameLock) {
+            long now = SystemClock.uptimeMillis();
+            if (!isRunning.get() || mediaProjection == null || virtualDisplay == null || captureHandler == null
+                    || !ScreenCapture.hasProjectionPermission() || resetScheduled
+                    || lastAgentRecoveryMs > 0 && now - lastAgentRecoveryMs < 4000) return false;
+            lastAgentRecoveryMs = now;
+            resetScheduled = true;
+            boolean posted = captureHandler.post(() -> {
+                try {
+                    synchronized (frameLock) {
+                        if (!isRunning.get() || mediaProjection == null || virtualDisplay == null) return;
+                        Log.w(TAG, "Agent frame recovery: reuse VirtualDisplay; cause=" + lastFrameIssue);
+                        resetVirtualDisplayLocked();
+                    }
+                } finally { resetScheduled = false; }
+            });
+            if (!posted) resetScheduled = false;
+            return posted;
+        }
+    }
+
+    public String frameDiagnostics() {
+        synchronized (frameLock) {
+            return "capture=" + captureWidth + "x" + captureHeight + ", screen=" + screenWidth + "x" + screenHeight
+                    + ", issue=" + lastFrameIssue + ", last_rejected=" + lastRejectedFrameIssue + ", frame_seq=" + frameSeq.get();
+        }
+    }
+
+    // ===== 轻量整屏采样，避免将正常深色聊天界面按中心像素误判 =====
     private boolean isImageBlackOrEmptyCenter(Image image) {
         try {
-            int w = image.getWidth();
-            int h = image.getHeight();
-            if (w < 100 || h < 100) return true;
-
             Image.Plane plane = image.getPlanes()[0];
-            ByteBuffer buf = plane.getBuffer();
-            int ps = plane.getPixelStride();
-            int rs = plane.getRowStride();
-            if (ps < 4) return true;
-
-            int cx = w / 2, cy = h / 2;
-            int idx = cy * rs + cx * ps;
-
-            int a = buf.get(idx + 3) & 0xFF;
-            if (a == 0) return true;
-
-            int r = buf.get(idx) & 0xFF;
-            int g = buf.get(idx + 1) & 0xFF;
-            int b = buf.get(idx + 2) & 0xFF;
-
-            return (r < 10 && g < 10 && b < 10);
+            return CaptureFrameHealth.unusable(plane.getBuffer(), image.getWidth(), image.getHeight(),
+                    plane.getRowStride(), plane.getPixelStride());
         } catch (Throwable t) {
             return true;
         }

@@ -8,6 +8,7 @@ import com.auto.master.Task.Handler.ResponseHandler.JumpToNextOperationResponseH
 import com.auto.master.Task.Handler.ResponseHandler.MatchTemplateDynamicJumpResponseHandler;
 import com.auto.master.Task.Handler.ResponseHandler.RepeatExecutionResponseHandler;
 import com.auto.master.Task.Operation.AccessibilityNodeOperation;
+import com.auto.master.Task.Operation.AgentOperation;
 import com.auto.master.Task.Operation.AiDetectOperation;
 import com.auto.master.Task.Operation.PlayAudioOperation;
 import com.auto.master.Task.Operation.RepeatExecutionOperation;
@@ -93,6 +94,8 @@ public class OperationHandlerManager {
                 "set_brightness", "brightness", "screen_brightness");
         register(OperationType.REPEAT_EXECUTION, RepeatExecutionOperation.class, RepeatExecutionOperation::new, RepeatExecutionOperationHandler::new,
                 "repeat_execution", "repeat", "repeat_task");
+        register(OperationType.AGENT, AgentOperation.class, AgentOperation::new, AgentOperationHandler::new, "agent");
+        registerResponse(OperationType.AGENT.getCode(), 1, ColorMatchResponseHandler::new);
 
         registerResponse(OperationType.CLICK.getCode(), 1, JumpToNextOperationResponseHandler::new);
         registerResponse(OperationType.DELAY.getCode(), 1, JumpToNextOperationResponseHandler::new);

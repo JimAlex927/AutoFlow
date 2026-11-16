@@ -44,6 +44,11 @@ public final class ScreenCapture {
         return sResultCode != 0 && sResultData != null;
     }
 
+    /** Start an authorized capture session without assuming its asynchronous first frame is ready. */
+    public static boolean prepareCaptureSession() {
+        return ensureCaptureSession(ActivityHolder.getTopActivity());
+    }
+
     private static boolean ensureCaptureSession(Activity activity) {
         if (!hasProjectionPermission()) {
             Log.e(TAG, "缺少录屏权限");

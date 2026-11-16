@@ -145,7 +145,9 @@ final class RuntimeLogPanelView extends LinearLayout {
         if (line == null) {
             return 0xFFE5E7EB;
         }
-        String upper = line.toUpperCase();
+        String upper = line.toUpperCase(java.util.Locale.ROOT);
+        if (upper.contains("NEEDS_USER") || upper.contains("AGENT_STATUS=CANCELLED")
+                || upper.contains("[WARN]")) return 0xFFFDE68A;
         if (upper.contains("ERROR") || upper.contains("失败") || upper.contains("SUCCESS=FALSE")) {
             return 0xFFFCA5A5;
         }
